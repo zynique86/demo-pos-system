@@ -8,8 +8,13 @@
 
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { IS_DEMO } from './demo/config';
+import { createDemoClient } from './demo/client';
 
-export async function createClient() {
+export async function createClient(): Promise<ReturnType<typeof createServerClient>> {
+  // Demo builds: sample data only, never the real database.
+  if (IS_DEMO) return createDemoClient() as unknown as ReturnType<typeof createServerClient>;
+
   const cookieStore = await cookies();
 
   return createServerClient(

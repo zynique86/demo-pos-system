@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { isAdminEmail } from './lib/admin-emails';
+import { IS_DEMO } from './lib/demo/config';
 
 // Routes that DON'T need auth.  Everything else does.
 const PUBLIC_PATHS = ['/login'];
@@ -24,6 +25,10 @@ export async function middleware(req: NextRequest) {
   ) {
     return NextResponse.next();
   }
+
+  // Demo builds have no Supabase: sign-in lives in the visitor's browser and
+  // the page-level AuthGuard does the redirects.
+  if (IS_DEMO) return NextResponse.next();
 
   // Prepare the response early so we can attach refreshed cookies to it.
   const res = NextResponse.next({ request: req });

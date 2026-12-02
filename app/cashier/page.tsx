@@ -305,13 +305,17 @@ export default function CashierPage() {
         </div>
       </header>
 
-      <ShiftBanner
-        shift={shift}
-        summary={summary}
-        onOpen={() => setScreen({ kind: 'openShift' })}
-        onClose={() => setScreen({ kind: 'closeShift' })}
-        onPayOut={() => setScreen({ kind: 'payOut' })}
-      />
+      {/* Shift & cash drawer (float, cash sales, expected cash, pay out,
+          open / close shift) is for owners only; staff just take payment. */}
+      {me.admin && (
+        <ShiftBanner
+          shift={shift}
+          summary={summary}
+          onOpen={() => setScreen({ kind: 'openShift' })}
+          onClose={() => setScreen({ kind: 'closeShift' })}
+          onPayOut={() => setScreen({ kind: 'payOut' })}
+        />
+      )}
 
       {loading ? (
         <p className="text-[var(--ink-500)]">Loading…</p>

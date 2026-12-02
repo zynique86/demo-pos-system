@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { fetchSettings } from '@/lib/settings';
+import { IS_DEMO, DEMO_ADMIN_EMAIL, DEMO_STAFF_EMAIL } from '@/lib/demo/config';
 
 // Only allow same-origin, root-relative paths. Rejects protocol-relative
 // (`//foo`), backslash-prefixed (`/\\foo`), and anything that isn't a `/…` path.
@@ -38,6 +39,18 @@ export default function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // Our own English messages instead of the browser's built-in ones,
+    // which follow the browser's language.
+    const em = email.trim();
+    if (!em) return setError('Please enter your email.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+      return setError('Please enter a valid email address, e.g. name@example.com.');
+    }
+    if (!password) return setError('Please enter your password.');
+    await signIn(em, password);
+  }
+
+  async function signIn(email: string, password: string) {
     setBusy(true);
     setError(null);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -67,6 +80,7 @@ export default function LoginPage() {
 
       <form
         onSubmit={onSubmit}
+        noValidate
         className="relative w-full max-w-sm bg-white rounded-[var(--r-2xl)] p-8 animate-rise"
         style={{ boxShadow: 'var(--shadow-lg)' }}
       >
@@ -130,9 +144,39 @@ export default function LoginPage() {
           {busy ? 'Signing in…' : 'Sign In'}
         </button>
 
-        <p className="text-xs text-[var(--ink-400)] mt-5 text-center">
-          Ask your manager to create new staff accounts in Supabase.
-        </p>
+        {IS_DEMO ? (
+          <div className="mt-6 pt-5 border-t border-[var(--ink-200)]">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-500)] mb-2 text-center">
+              Demo · try it with one tap
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => signIn(DEMO_ADMIN_EMAIL, 'demo')}
+                className="rounded-xl border-2 border-[var(--brand-500)] text-[var(--brand-700)] font-bold py-2.5 text-sm hover:bg-[var(--brand-50)] disabled:opacity-60"
+              >
+                👑 Owner
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => signIn(DEMO_STAFF_EMAIL, 'demo')}
+                className="rounded-xl border-2 border-[var(--ink-300)] text-[var(--ink-700)] font-bold py-2.5 text-sm hover:bg-[var(--cream-200)] disabled:opacity-60"
+              >
+                👤 Staff
+              </button>
+            </div>
+            <p className="text-xs text-[var(--ink-400)] mt-3 text-center">
+              Owner sees everything incl. Admin. Staff sees the shop screens
+              only. Sample data, nothing is real.
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--ink-400)] mt-5 text-center">
+            Ask your manager to create new staff accounts in Supabase.
+          </p>
+        )}
       </form>
     </main>
   );
