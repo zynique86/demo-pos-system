@@ -3,6 +3,8 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import AuthGuard from "@/components/auth-guard";
 import UpdateBanner from "@/components/update-banner";
+import DemoBanner from "@/components/demo-banner";
+import { IS_DEMO } from "@/lib/demo/config";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -15,8 +17,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Dim Sum POS",
-  description: "Point-of-sale for a dim sum restaurant",
+  title: IS_DEMO ? "Dim Sum POS (Demo)" : "Dim Sum POS",
+  description: IS_DEMO
+    ? "Try the dim sum point-of-sale with sample data"
+    : "Point-of-sale for a dim sum restaurant",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -28,6 +32,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-full flex flex-col">
         <UpdateBanner />
         <AuthGuard>{children}</AuthGuard>
+        <DemoBanner />
       </body>
     </html>
   );

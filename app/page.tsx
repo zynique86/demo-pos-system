@@ -2,6 +2,8 @@ import { createClient } from '@/lib/supabase-server';
 import { FALLBACK_SETTINGS } from '@/lib/settings';
 import POSTerminal from '@/components/pos-terminal';
 import type { MenuItem, ShopSettings } from '@/lib/types';
+import { IS_DEMO } from '@/lib/demo/config';
+import DemoHome from '@/components/demo-home';
 
 // Force fresh SSR on every request so newly-added items and freshly-uploaded
 // photos show up without waiting for a Vercel rebuild or a cache purge.
@@ -9,6 +11,9 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export default async function Home() {
+  // Demo builds read the visitor's own in-browser sample data.
+  if (IS_DEMO) return <DemoHome />;
+
   const supabase = await createClient();
 
   const [{ data: items, error }, { data: settingsRow }] = await Promise.all([
