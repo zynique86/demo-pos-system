@@ -39,7 +39,15 @@ export default function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    await signIn(email, password);
+    // Our own English messages instead of the browser's built-in ones,
+    // which follow the browser's language.
+    const em = email.trim();
+    if (!em) return setError('Please enter your email.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+      return setError('Please enter a valid email address, e.g. name@example.com.');
+    }
+    if (!password) return setError('Please enter your password.');
+    await signIn(em, password);
   }
 
   async function signIn(email: string, password: string) {
@@ -72,6 +80,7 @@ export default function LoginPage() {
 
       <form
         onSubmit={onSubmit}
+        noValidate
         className="relative w-full max-w-sm bg-white rounded-[var(--r-2xl)] p-8 animate-rise"
         style={{ boxShadow: 'var(--shadow-lg)' }}
       >
