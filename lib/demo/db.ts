@@ -2,7 +2,9 @@
 // In-browser database for demo mode (see lib/demo/config.ts).
 //
 // Holds every table the app uses as plain arrays of rows, saved to the
-// visitor's localStorage so a refresh keeps their orders.  Writes go through
+// visitor's localStorage so a refresh keeps their orders.  Closing the demo
+// (every tab of it) wipes it, so the next visit starts signed out on fresh
+// sample data (see startVisit below).  Writes go through
 // insertRow / updateRows / deleteRows, which also play the part of the
 // Postgres triggers the real database has (daily order numbers, menu audit
 // log, shift close sums, ...) and tell the realtime listeners what changed.
@@ -41,6 +43,63 @@ const isBrowser = () => typeof window !== 'undefined' && typeof localStorage !==
 
 let state: DemoState | null = null;
 
+// ── One visit = while at least one demo tab stays open ────────────────────
+//
+// The client asked that pressing X (closing the page) resets the demo and
+// sends the next visit back to the sign-in page, while a refresh keeps
+// everything.  sessionStorage tells a refresh (same tab) from a new visit;
+// a heartbeat in localStorage tells whether another demo tab is still open
+// (e.g. the kitchen screen in a second tab), in which case a new tab joins
+// that visit instead of wiping it.  A tab that closes removes the heartbeat
+// and the remaining tabs put it straight back.
+
+const ALIVE_KEY = 'pos-demo-alive';
+const TAB_KEY = 'pos-demo-tab';
+const HEARTBEAT_MS = 20_000;
+const STALE_MS = 75_000; // background tabs may only tick once a minute
+
+let visitStarted = false;
+
+function beat() {
+  try {
+    localStorage.setItem(ALIVE_KEY, String(Date.now()));
+  } catch {
+    /* ignore */
+  }
+}
+
+function startVisit() {
+  if (visitStarted || !isBrowser()) return;
+  visitStarted = true;
+  try {
+    const sameTab = sessionStorage.getItem(TAB_KEY) === '1';
+    const last = Number(localStorage.getItem(ALIVE_KEY) || 0);
+    const otherTabOpen = last > 0 && Date.now() - last < STALE_MS;
+    if (!sameTab && !otherTabOpen) {
+      localStorage.removeItem(STATE_KEY);
+      localStorage.removeItem(SESSION_KEY);
+    }
+    sessionStorage.setItem(TAB_KEY, '1');
+  } catch {
+    /* storage blocked: every load is simply a fresh demo */
+  }
+  beat();
+  window.setInterval(beat, HEARTBEAT_MS);
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === ALIVE_KEY && ev.newValue === null) beat();
+  });
+  window.addEventListener('pagehide', () => {
+    try {
+      localStorage.removeItem(ALIVE_KEY);
+    } catch {
+      /* ignore */
+    }
+  });
+  window.addEventListener('pageshow', (ev) => {
+    if ((ev as PageTransitionEvent).persisted) beat(); // back/forward cache
+  });
+}
+
 function freshState(): DemoState {
   const seed = buildSeed(Date.now());
   const seq: Record<string, number> = {};
@@ -76,6 +135,7 @@ function readSaved(): DemoState | null {
 
 export function db(): DemoState {
   if (state) return state;
+  startVisit();
   wireCrossTab();
   state = readSaved() ?? freshState();
   if (isBrowser()) persist();
@@ -99,6 +159,7 @@ export function resetDemo() {
   if (!isBrowser()) return;
   try {
     localStorage.removeItem(STATE_KEY);
+    localStorage.removeItem(SESSION_KEY);
   } catch {
     /* ignore */
   }
@@ -109,6 +170,7 @@ export function resetDemo() {
 
 export function getSession(): DemoSession | null {
   if (!isBrowser()) return null;
+  startVisit();
   try {
     const raw = localStorage.getItem(SESSION_KEY);
     return raw ? (JSON.parse(raw) as DemoSession) : null;

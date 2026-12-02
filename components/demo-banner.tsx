@@ -22,14 +22,14 @@ export default function DemoBanner() {
           <p className="text-white/75 leading-snug mb-3">
             Everything here is sample data kept in your own browser. Nothing is
             printed, no real payments are taken, and no real shop data is
-            touched. It starts fresh every day.
+            touched. It starts fresh when you close the page.
           </p>
           <div className="flex gap-2">
             <button
               type="button"
               onClick={() => {
                 resetDemo();
-                window.location.replace(window.location.origin + '/');
+                window.location.replace(window.location.origin + '/login');
               }}
               className="flex-1 rounded-xl bg-[var(--brand-600)] hover:bg-[var(--brand-700)] font-bold py-2"
             >
