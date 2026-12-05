@@ -351,7 +351,11 @@ const RPCS: Record<string, Fn> = {
     }
     const o = patchOrder(cur!.id, { status: 'refunded', refunded_at: nowIso(), refund_reason: reason, refunded_by: by });
     const byMethod = new Map<string, { amount: number; rounding: number }>();
-    for (const p of rows('payments').filter((p) => p.order_id === o.id && p.status === 'succeeded')) {
+    // Nets off earlier partial refunds (status 'refunded' rows), so a full
+    // refund after a partial one gives back only what is left.
+    const held = rows('payments').filter((p) => p.order_id === o.id && ['succeeded', 'refunded'].includes(p.status));
+    const left = round2(held.reduce((t, p) => t + Number(p.amount), 0));
+    for (const p of held) {
       const m = byMethod.get(p.method) ?? { amount: 0, rounding: 0 };
       m.amount += Number(p.amount);
       m.rounding += Number(p.rounding ?? 0);
@@ -364,9 +368,98 @@ const RPCS: Record<string, Fn> = {
         status: 'refunded', rounding: -round2(m.rounding), recorded_by: by,
       });
     }
-    insertRow('print_jobs', { order_id: o.id, kind: 'refund', station: 'cashier', payload: { reason, by, amount: o.total } });
-    log({ order_id: o.id, table_number: o.table_number, action: 'refund', reason, actor_email: by, details: { amount: o.total, receipt_no: o.receipt_no } });
-    return { order_id: o.id, amount: o.total, method: o.payment_method };
+    insertRow('print_jobs', { order_id: o.id, kind: 'refund', station: 'cashier', payload: { reason, by, amount: left } });
+    log({ order_id: o.id, table_number: o.table_number, action: 'refund', reason, actor_email: by, details: { amount: left, receipt_no: o.receipt_no } });
+    return { order_id: o.id, amount: left, method: o.payment_method };
+  },
+
+  // migrations/partial_refund.sql
+  refund_partial(a) {
+    if (!actorEmail()) fail('Please sign in again.');
+    const reason = trimOrNull(a.p_reason) ?? fail('A reason is required.');
+    const by = actorEmail();
+    const amount = round2(Number(a.p_amount ?? 0));
+    const items: any[] = Array.isArray(a.p_items) ? a.p_items : [];
+    if (amount < 0) fail("The refund amount can't be negative.");
+    if (items.length === 0 && amount === 0) fail('Pick the items to refund or type an amount.');
+    const cur = order(a.p_order_id) ?? fail('Order not found.');
+    if (cur.paid_at == null || cur.status !== 'paid') fail(`Only a paid order can be refunded (this one is ${cur.status}).`);
+    const pays = rows('payments').filter((p) => p.order_id === cur.id);
+
+    let method = trimOrNull(a.p_method);
+    if (!method && pays.some((p) => p.method === cur.payment_method)) method = cur.payment_method;
+    if (!method) {
+      const sums = new Map<string, number>();
+      for (const p of pays) sums.set(p.method, (sums.get(p.method) ?? 0) + Number(p.amount));
+      method = [...sums].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
+    }
+    const paid = round2(pays.filter((p) => p.method === method).reduce((t, p) => t + Number(p.amount), 0));
+    if (paid <= 0) fail(`Nothing was paid by ${method} on this order.`);
+
+    // Check every line first so a bad entry changes nothing.
+    const plan = items.map((e) => {
+      const qty = Number(e.qty);
+      const line = rows('order_items').find((i) => i.id === Number(e.item_id) && i.order_id === cur.id && !i.voided_at);
+      if (!line) fail(`Item ${e.item_id} is not on this order (or already refunded).`);
+      if (!Number.isInteger(qty) || qty < 1 || qty > line!.qty) fail(`Refund quantity for ${line!.name_snapshot} must be 1 to ${line!.qty}.`);
+      return { line: line!, qty };
+    });
+    const total0 = Number(cur.total);
+    const discount0 = Number(cur.discount ?? 0);
+    const snapshot = { order: { ...cur }, items: plan.map((p) => ({ ...p.line })) };
+
+    const voidPatch = { voided_at: nowIso(), void_reason: `Refunded: ${reason}`, voided_by: by };
+    const itemsLog: Row[] = [];
+    const inserted: number[] = [];
+    for (const { line, qty } of plan) {
+      if (qty === line.qty) {
+        updateRows('order_items', (i) => i.id === line.id, voidPatch);
+      } else {
+        updateRows('order_items', (i) => i.id === line.id, { qty: line.qty - qty });
+        const { id: _id, ...rest } = line;
+        void _id;
+        inserted.push(insertRow('order_items', { ...rest, qty, ...voidPatch }).id);
+      }
+      itemsLog.push({ item_id: line.id, item_name: line.name_snapshot, qty, price: line.price_at_time });
+    }
+    if (amount > 0) {
+      const label = `Refund RM ${amount.toFixed(2)}: ${reason}`;
+      patchOrder(cur.id, {
+        discount: round2(discount0 + amount),
+        discount_reason: [trimOrNull(cur.discount_reason), label].filter(Boolean).join(' + '),
+        discounted_by: cur.discounted_by ?? by,
+        discounted_at: cur.discounted_at ?? nowIso(),
+      });
+    }
+    const n = recompute(cur.id);
+    const refund = round2(total0 - Number(n.total));
+    const undo = (msg: string): never => {
+      // The SQL runs in one transaction; put the bill back as it was.
+      patchOrder(cur.id, snapshot.order);
+      for (const it of snapshot.items) updateRows('order_items', (i) => i.id === it.id, it);
+      if (inserted.length) deleteRows('order_items', (i) => inserted.includes(i.id));
+      recompute(cur.id);
+      return fail(msg);
+    };
+    if (refund <= 0) undo("This refund doesn't change the bill.");
+    if (refund > paid) undo(`Can't refund RM ${refund.toFixed(2)} by ${method} — only RM ${paid.toFixed(2)} was paid that way.`);
+
+    insertRow('payments', {
+      order_id: cur.id, method, amount: -refund, received: -refund, change_given: 0,
+      status: 'refunded', rounding: 0, recorded_by: by,
+    });
+    if (Number(n.total) <= 0) {
+      patchOrder(cur.id, { status: 'refunded', refunded_at: nowIso(), refund_reason: reason, refunded_by: by });
+    }
+    insertRow('print_jobs', { order_id: cur.id, kind: 'refund', station: 'cashier', payload: { reason, by, amount: refund, partial: true } });
+    log({
+      order_id: cur.id, table_number: cur.table_number, action: 'refund', reason, actor_email: by,
+      details: {
+        amount: refund, partial: true, method, receipt_no: cur.receipt_no, items: itemsLog,
+        typed_amount: amount, old_total: total0, new_total: n.total,
+      },
+    });
+    return { order_id: cur.id, amount: refund, method, total: n.total };
   },
 
   void_order_item(a) {
@@ -420,8 +513,42 @@ const RPCS: Record<string, Fn> = {
     return mergeOrders(Number(a.p_from), Number(a.p_into), a.p_reason, f?.table_number ?? null, i?.table_number ?? null);
   },
 
+  // migrations/hide_drawer_from_staff.sql: staff never see drawer money.
+  current_shift() {
+    if (!actorEmail()) fail('Please sign in again');
+    const s = rows('shift_opens')
+      .filter((x) => x.closed_at == null)
+      .sort((x, y) => (x.opened_at < y.opened_at ? 1 : -1))[0];
+    if (!s) return null;
+    if (isAdmin()) return { ...s };
+    return { id: s.id, business_date: s.business_date, opened_at: s.opened_at, opened_by: s.opened_by, closed_at: null };
+  },
+
+  open_shift(a) {
+    if (!actorEmail()) fail('Please sign in again');
+    const f = a.p_float == null ? NaN : Number(a.p_float);
+    if (!(f >= 0)) fail('Enter a valid float amount');
+    if (f > 100000) fail('That float is too large');
+    return insertRow('shift_opens', { business_date: klDate(), opening_float: round2(f), opened_by: actorEmail() ?? 'staff' }).id;
+  },
+
+  // migrations/admin_only_close_payout.sql
+  close_shift(a) {
+    if (!actorEmail()) fail('Please sign in again');
+    if (!isAdmin()) fail('Only an admin can close the shift');
+    const c = a.p_count == null ? NaN : Number(a.p_count);
+    if (!(c >= 0)) fail('Enter a valid amount');
+    if (c > 100000) fail('That amount is too large');
+    const [s] = updateRows('shift_opens', (x) => x.id === Number(a.p_shift_id) && x.closed_at == null, {
+      closed_at: nowIso(), closed_by: actorEmail() ?? 'staff', closing_count: round2(c), notes: trimOrNull(a.p_notes),
+    });
+    if (!s) fail('This shift was already closed on another device.');
+    return { ...s };
+  },
+
   shift_cash_summary(a) {
-    requireSignIn('shift_cash_summary');
+    if (!actorEmail()) fail('Please sign in again');
+    if (!isAdmin()) fail('Only an admin can see the drawer total');
     const s = rows('shift_opens').find((x) => x.id === Number(a.p_shift_id)) ?? fail('Shift not found');
     const c = shiftCash(s.id, s.closed_at ?? nowIso());
     const list = rows('expenses')
@@ -441,7 +568,8 @@ const RPCS: Record<string, Fn> = {
   },
 
   record_pay_out(a) {
-    requireSignIn('record_pay_out');
+    if (!actorEmail()) fail('Please sign in again');
+    if (!isAdmin()) fail('Only an admin can pay out from the drawer');
     const amt = Number(a.p_amount);
     if (!amt || amt <= 0) fail('Enter an amount greater than 0');
     if (amt > 5000) fail('A pay out over RM 5000 is not allowed from the drawer');

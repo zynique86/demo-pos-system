@@ -16,7 +16,7 @@ private sample shop that lives in their own browser.
   expenses and a full order log.
 - Everything works: ordering, kitchen / bar / front-kitchen screens, cashier
   (cash with 5 sen rounding, DuitNow, card, split bill, discounts, remove
-  item, change table / combine bills, refunds, pay outs, close shift), test
+  item, change table / combine bills, full or partial refunds, pay outs, close shift), test
   printers, restock, and every Admin page and report.
 - Open the Kitchen screen in a second tab and it updates live as orders are
   sent from the Order tab.
